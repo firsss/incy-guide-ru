@@ -1,0 +1,42 @@
+name: Refresh sitemap and ping IndexNow
+on:
+  schedule:
+    - cron: '17 6 */2 * *'
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Update lastmod and ping IndexNow
+        run: |
+          python3 - <<'PY'
+          import datetime, pathlib, re, urllib.request, json
+          today = datetime.date.today().isoformat()
+          sm = pathlib.Path("sitemap.xml")
+          txt = sm.read_text(encoding="utf-8")
+          new_txt = re.sub(r"<lastmod>\d{4}-\d{2}-\d{2}</lastmod>", f"<lastmod>{today}</lastmod>", txt)
+          sm.write_text(new_txt, encoding="utf-8")
+          urls = re.findall(r"<loc>(https://[^<]+)</loc>", new_txt)
+          key_files = list(pathlib.Path(".").glob("*.txt"))
+          key = next((f.stem for f in key_files if re.fullmatch(r"[a-f0-9]{32}", f.stem)), None)
+          if key and urls:
+              host = urllib.request.urlparse(urls[0]).netloc
+              base = urls[0].rsplit("/", 1)[0]
+              payload = json.dumps({"host": host, "key": key, "keyLocation": f"{base}/{key}.txt", "urlList": urls}).encode()
+              req = urllib.request.Request("https://yandex.com/indexnow", data=payload, headers={"Content-Type": "application/json; charset=utf-8"})
+              try:
+                  with urllib.request.urlopen(req, timeout=10) as r:
+                      print("IndexNow status:", r.status)
+              except Exception as e:
+                  print("IndexNow warn:", e)
+          PY
+      - name: Commit updated sitemap
+        run: |
+          git config user.name "firsss"
+          git config user.email "firsss@users.noreply.github.com"
+          git add sitemap.xml
+          git diff --cached --quiet || git commit -m "chore: refresh sitemap lastmod"
+          git push
